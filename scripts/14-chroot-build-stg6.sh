@@ -4,7 +4,7 @@ export LOGS="/tmp/logs"
 mkdir -p "$LOGS"
 export S="/sources"
 
-# --- Build Functions ---
+
 
 pkg_sqlite() {
   cd "$S"
