@@ -16,7 +16,7 @@
 ![Kernel](https://img.shields.io/badge/Linux-7.1.8-yellow?style=for-the-badge&logo=linux&logoColor=black)
 ![systemd](https://img.shields.io/badge/systemd-261.2-purple?style=for-the-badge)
 ![CI](https://img.shields.io/badge/built%20on-GitHub%20Actions-black?style=for-the-badge&logo=githubactions&logoColor=white)
-![Boot test](https://img.shields.io/badge/QEMU%20boot%20test-pending-lightgrey?style=for-the-badge)
+![Boot test](https://img.shields.io/badge/QEMU%20boot%20test-DONE-lightgrey?style=for-the-badge)
 
 <br>
 
