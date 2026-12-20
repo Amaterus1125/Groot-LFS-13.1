@@ -4,7 +4,7 @@ export LOGS="/tmp/logs"
 mkdir -p "$LOGS"
 export S="/sources"
 
-# --- Build Functions ---
+
 
 pkg_libcap() {
   cd "$S"; tar -xf libcap-*.tar.*; cd libcap-*/
