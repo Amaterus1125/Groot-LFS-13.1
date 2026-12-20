@@ -5,7 +5,7 @@ export LOGS="/sources/chroot-stg7-logs"
 mkdir -p "$LOGS"
 export S="/sources"
 
-# --- Build Functions ---
+ 
 
 pkg_make() {
   cd "$S"; tar -xf make-*.tar.*; cd make-*/
