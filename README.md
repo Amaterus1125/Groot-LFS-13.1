@@ -1,667 +1,434 @@
-<div align="center">
+# LFS 13.1 (x86_64) Build Guide: from the pipeline to a running system, and on to BLFS
 
-
-
-# Linux From Scratch 13.1, built in the cloud, for x86_64
-
-**A complete, reproducible LFS 13.1 (systemd) system for `x86_64`,**
-**compiled from source by chained GitHub Actions stages, then packed into a bootable QEMU disk image.**
-
-<br>
-
-![LFS](https://img.shields.io/badge/LFS-13.1--systemd-blue?style=for-the-badge&logo=linux&logoColor=white)
-![Arch](https://img.shields.io/badge/arch-x86__64-orange?style=for-the-badge&logo=amd&logoColor=white)
-![glibc](https://img.shields.io/badge/glibc-2.44-green?style=for-the-badge)
-![GCC](https://img.shields.io/badge/GCC-16.2.0-red?style=for-the-badge&logo=gnu&logoColor=white)
-![Kernel](https://img.shields.io/badge/Linux-7.1.8-yellow?style=for-the-badge&logo=linux&logoColor=black)
-![systemd](https://img.shields.io/badge/systemd-261.2-purple?style=for-the-badge)
-![CI](https://img.shields.io/badge/built%20on-GitHub%20Actions-black?style=for-the-badge&logo=githubactions&logoColor=white)
-![Boot test](https://img.shields.io/badge/QEMU%20boot%20test-DONE-lightgrey?style=for-the-badge)
-
-<br>
-
-[**Why?**](#-why-does-this-exist) ·
-[**How it works**](#-how-it-works) ·
-[**Stages**](#-the-stages) ·
-[**Boot image**](#-the-boot-stage-chapters-9-and-10) ·
-[**Try it**](#-try-it-yourself) ·
-[**13.0 → 13.1**](#-whats-different-from-130) ·
-[**Lessons**](#-lessons-learned-the-bugs-that-bit-us) ·
-[**Roadmap**](#-roadmap)
-
-</div>
-
----
-
-## 📑 Table of contents
-
-- [TL;DR](#-tldr)
-- [Why does this exist?](#-why-does-this-exist)
-- [What you get](#-what-you-get)
-- [How it works](#-how-it-works)
-- [The stages](#-the-stages)
-- [The boot stage (chapters 9 and 10)](#-the-boot-stage-chapters-9-and-10)
-- [Repository layout](#-repository-layout)
-- [Try it yourself](#-try-it-yourself)
-- [Verify it](#-verify-it-dont-trust-check)
-- [What's different from 13.0](#-whats-different-from-130)
-- [Lessons learned: the bugs that bit us](#-lessons-learned-the-bugs-that-bit-us)
-- [Honest limitations](#-honest-limitations)
-- [Roadmap](#-roadmap)
-- [FAQ](#-faq)
-- [Credits and licensing](#-credits-and-licensing)
-
----
-
-## ⚡ TL;DR
+This guide covers running the GitHub Actions pipeline that builds **Linux From Scratch 13.1-systemd for
+x86_64**, getting the result running on **your own machine**, and then continuing with **BLFS**
+(Beyond Linux From Scratch) to turn the minimal system into something usable.
 
 > [!NOTE]
-> **Linux From Scratch (LFS)** is a book that teaches you to build a Linux system by compiling every
-> piece yourself. This branch turns the **13.1 (systemd)** edition of that book into a **pipeline**:
-> you click *Run workflow* on GitHub, and a runner builds the system stage by stage, saving each
-> result as a downloadable release. A final `boot` workflow adds the configuration, a kernel and a
-> bootloader, and produces a **disk image you can start in QEMU**.
+> Anything marked **(untested)** is a reasonable, standard command that has **not** been run against this
+> project's image yet. Everything else is what the scripts in this repository actually do.
 
-- 📘 Built **from source**, following the LFS **13.1-systemd** book (toolchain: GCC 16.2.0, glibc 2.44)
-- 🧱 **Chained stages**: each stage restores the previous tarball, builds on top, and publishes a new one
-- 🏷️ Release tags are namespaced `v131-*`, so they never collide with the older 13.0 builds
-- 💾 Final output: a compressed raw **BIOS-bootable disk image** plus the kernel
-- 🆓 Runs on GitHub's free tier for a **public** repository
+**On this page**
+
+- [Part 1: Running the pipeline](#part-1-running-the-pipeline)
+- [Part 2: The ownership bug and how it is handled](#part-2-the-ownership-bug-and-how-it-is-handled)
+- [Part 3: Making it work on your system](#part-3-making-it-work-on-your-system)
+- [Part 4: First boot checklist](#part-4-first-boot-checklist)
+- [Part 5: Proceeding with BLFS](#part-5-proceeding-with-blfs)
+- [Part 6: Troubleshooting](#part-6-troubleshooting)
+
+---
+
+## Part 1: Running the pipeline
+
+The build is split into **7 stage workflows plus a `boot` workflow**, so no single job hits the 6-hour
+runner limit.
+
+### One-time setup
+
+1. **Fork** the repository and keep it **public** (public repositories get free runner minutes).
+2. **Settings → Actions → General → Workflow permissions →** *Read and write permissions*. The
+   workflows publish releases, so they need this.
+3. Make sure `.github/workflows/boot.yml` exists on your **default branch** as well as on `LFS-13.1`.
+   GitHub only lists a `workflow_dispatch` workflow in the Actions sidebar if its file is on the default branch.
+
+### Run order
+
+| # | Workflow | Reads | Publishes |
+|:-:|---|---|---|
+| 1 | `stage1` | (nothing) | `v131-stage1` |
+| 2 | `stage2` | `v131-stage1` | `v131-stage2` |
+| 3 | `stage3` | `v131-stage2` | `v131-stage3` |
+| 4 | `stage4` | `v131-stage3` | `v131-stage4` |
+| 5 | `stage5` | `v131-stage4` | `v131-stage5` |
+| 6 | `stage6` | `v131-stage5` | `v131-stage6` |
+| 7 | `stage7` | `v131-stage6` | `v131-stage7` |
+| ★ | `boot` | `v131-stage7` | `v131-boot` (disk image + kernel) |
 
 > [!IMPORTANT]
-> This is the `LFS-13.1` branch. The older **13.0 / ARM64 (aarch64)** project lives on `main`; the
-> scripts here still contain its `aarch64` branches, but this branch is built and booted as **x86_64**.
+> For **every** run, open **Actions → (workflow) → Run workflow** and set **Use workflow from** to
+> `LFS-13.1`. That dropdown decides which branch's workflow file *and* scripts are used. It defaults to
+> `main`.
+
+### How the restore and pack loop works
+
+1. Each job starts by downloading the `.tar.zst` published by the previous stage.
+2. It extracts it into `/mnt/lfs`, builds its slice of the LFS book, and packs `/mnt/lfs` again.
+3. The result is published as a release. If a stage fails, fix one script and **rerun only that stage**.
+
+> [!TIP]
+> Release tags are namespaced `v131-*` on purpose. Releases belong to the whole repository, not to a
+> branch, so reusing plain `stageN` tags would overwrite the builds of other branches.
 
 ---
 
-## 🎯 Why does this exist?
+## Part 2: The ownership bug and how it is handled
 
-Most people meet Linux as a finished product. LFS is the opposite: you build the compiler, the C
-library, the shell and every tool by hand, and you learn what a distribution actually *is*. That is
-great for understanding, but it has real costs: hours of compiling, a Linux machine to do it on, and
-a build that only exists on one computer.
-
-| 🎯 Goal | What it means here |
-|---|---|
-| **Learn how Linux is assembled** | Every package is built in the book's order, so each stage maps to chapters you can read. |
-| **No build machine required** | The whole build runs on GitHub's runners. You only need a browser to start it. |
-| **Reproducibility** | Sources come from the book's own `wget-list` and are checked against its `md5sums`. Anyone can rerun the pipeline. |
-| **Stay current** | The branch tracks the newest LFS: a major toolchain jump (GCC 16, glibc 2.44, OpenSSL 4, Linux 7.1). |
-| **Make LFS shareable** | A finished system is one `.img.zst` file, not a weekend of someone's terminal history. |
-| **Beat the job time limit** | A single CI job is capped at 6 hours. Splitting the build into stages, each saved as a release, makes a long build possible. |
-
-### 🚫 What it is *not*
-
-> [!WARNING]
-> This is a **learning and tooling project**, not a daily-driver operating system. The image is a
-> minimal LFS system with a kernel built for **QEMU guests**, not for your laptop's hardware. And at
-> the time of writing, the boot stage is **written but not yet verified by a run** (see
-> [Honest limitations](#-honest-limitations)).
-
----
-
-## 📦 What you get
-
-| Component | Version / detail |
-|---|---|
-| Book followed | Linux From Scratch **13.1-systemd** |
-| Architecture | **x86_64** |
-| C library | **glibc 2.44** |
-| Compiler | **GCC 16.2.0**, binutils 2.47 |
-| Kernel | **Linux 7.1.8** (`defconfig` + `kvm_guest.config` + the book's §10.3 options) |
-| Init system | **systemd 261.2** |
-| Notable packages | Python 3.14.7, Perl 5.44.0, OpenSSL 4.0.1, Meson 1.12.0, D-Bus 1.16.2 |
-| Bootloader | GRUB (BIOS / MBR), installed with the CI host's `grub-install` |
-| Final artifact | `lfs-13.1-x86_64.img.zst`, plus the kernel (`vmlinuz-*`), on the `v131-boot` release |
-
----
-
-## 🛠 How it works
-
-### The big picture
-
-```mermaid
-flowchart LR
-    A["👤 You click<br/>Run workflow"] --> B["☁️ GitHub runner<br/>ubuntu-24.04"]
-    B --> C["📥 Download previous<br/>stage tarball"]
-    C --> D["🔨 Build packages<br/>(chroot from stage 3 on)"]
-    D --> E["📦 Pack to<br/>stageN.tar.zst"]
-    E --> F["🚀 Publish as a<br/>GitHub Release"]
-    F -. "next stage starts here" .-> C
-```
-
-### Why chained tarballs?
-
-```mermaid
-flowchart TB
-    S1["Stage 1<br/>cross toolchain"] --> S2["Stage 2<br/>temporary tools"]
-    S2 --> S3["Stage 3<br/>enter chroot"]
-    S3 --> S4["Stage 4<br/>system part 1"]
-    S4 --> S5["Stage 5<br/>system part 2"]
-    S5 --> S6["Stage 6<br/>system part 3"]
-    S6 --> S7["Stage 7<br/>final system"]
-    S7 --> B["boot<br/>config + kernel + GRUB + disk image"]
-
-    classDef done fill:#1f6f43,stroke:#0b3d22,color:#fff
-    classDef todo fill:#555,stroke:#222,color:#fff
-    class S1,S2,S3,S4,S5,S6,S7 done
-    class B todo
-```
-
-Each arrow is a **release asset**. If a stage fails, you fix one script and rerun *that stage only*,
-starting from the last good tarball. Nothing before it is rebuilt.
-
-### The two halves of an LFS build
-
-| Phase | Book chapters | Runs where | What happens |
-|---|---|---|---|
-| **Outside** the new system | 5 and 6 | the runner itself | Build a cross toolchain and temporary tools into `/mnt/lfs`. |
-| **Inside** the new system | 7 and 8 | a **chroot** of `/mnt/lfs` | Enter the half-built system and build the final packages with its own tools. |
-| **Make it bootable** | 9 and 10 | chroot, then the host | Configure the system, build the kernel, and write a disk image with GRUB. |
-
-### Release tags
-
-| Tag | Contents |
-|---|---|
-| `v131-stage1` … `v131-stage7` | `stageN.tar.zst`, the root filesystem after each stage |
-| `v131-boot` | `lfs-13.1-x86_64.img.zst` and `vmlinuz-*` |
-
----
-
-## 🧩 The stages
-
-| # | Stage | Book chapter | What it builds | Status |
-|:-:|---|:-:|---|:-:|
-| 1 | Cross toolchain | 5 | binutils (pass 1), GCC (pass 1), Linux API headers, glibc, libstdc++ | ✅ |
-| 2 | Temporary tools | 6 | M4, Ncurses, Bash, Coreutils, Diffutils, File, Findutils, Gawk, Grep, Gzip, Make, Patch, Sed, Tar, Xz, binutils (pass 2), GCC (pass 2) | ✅ |
-| 3 | Enter the chroot | 7 | Gettext, Bison, Perl, Zlib, mpdecimal, Python, Texinfo, Util-linux | ✅ |
-| 4 | System, part 1 | 8 | man-pages, iana-etc, glibc, zlib, bzip2, xz, lz4, zstd, file, readline, pcre2, m4, bc, flex, tcl, expect, dejagnu, ninja, pkgconf, binutils, gmp, mpfr, mpc, attr, acl | ✅ |
-| 5 | System, part 2 | 8 | libcap, libxcrypt, shadow, gawk, GCC, ncurses, sed, psmisc, gettext, bison, grep, bash, libtool, gdbm, gperf, expat, inetutils, less, perl, autoconf, automake, openssl, libelf, libffi | ✅ |
-| 6 | System, part 3 | 8 | sqlite, Python, flit-core, packaging, wheel, setuptools, ninja, meson, kmod, coreutils, diffutils, findutils, groff, grub, gzip, iproute2, kbd, libpipeline | ✅ |
-| 7 | Final system | 8 | make, patch, tar, texinfo, vim, MarkupSafe, Jinja2, **systemd**, D-Bus, man-db, procps-ng, util-linux, e2fsprogs, stripping, cleanup | ✅ |
-| ★ | **Boot** | 9 and 10 | system configuration, **Linux 7.1.8**, GRUB, disk image | ✅ |
-
-<details>
-<summary><b>🔍 How a failure is reported (click to expand)</b></summary>
-
-<br>
-
-The chapter 8 build scripts keep going after a failed package and print one summary line at the end,
-so a single run shows **every** broken package instead of stopping at the first:
-
-```text
-==> Building tar...
-FAILED: tar (exit 2), last lines of log:
-...
-==> Stage 7 finished WITH FAILURES: tar texinfo
-```
-
-Logs for every package are uploaded as a workflow artifact even when the stage fails.
-
-</details>
-
----
-
-## 🥾 The boot stage (chapters 9 and 10)
-
-The `boot` workflow starts from the `v131-stage7` release and does everything the book does after
-chapter 8, scripted for CI.
-
-```mermaid
-flowchart LR
-    R["📥 Restore<br/>v131-stage7"] --> SRC["⬇️ Download sources<br/>(kernel tarball)"]
-    SRC --> CH["🧰 Chroot<br/>31-chroot-config-kernel.sh"]
-    CH --> CFG["⚙️ Chapter 9<br/>config files"]
-    CH --> K["🐧 Chapter 10<br/>kernel build"]
-    CFG --> IMG["💿 Host<br/>33-make-image.sh"]
-    K --> IMG
-    IMG --> REL["🚀 Release<br/>v131-boot"]
-```
-
-| Step | Script | What it does |
-|---|---|---|
-| Enter chroot | `30-chroot-setup-boot.sh` | Mounts `/dev`, `/proc`, `/sys`, `/run` and runs the next script inside the chroot. |
-| Configure + kernel | `31-chroot-config-kernel.sh` | Writes the chapter 9 files, sets the root password, writes `fstab`, then configures, builds and installs the kernel. |
-| Unmount | `32-unmount-boot.sh` | Unmounts the virtual file systems and collects logs. |
-| Disk image | `33-make-image.sh` | Creates a partitioned image, copies the rootfs, repairs ownership, installs GRUB, compresses. |
-
-### ⚙️ Chapter 9: configuration
-
-Hostname, `/etc/hosts`, DHCP through `systemd-networkd` (matching any `en*` interface), the
-`systemd-resolved` stub `resolv.conf` symlink, locale, `/etc/profile`, `/etc/inputrc`, `/etc/shells`,
-`/etc/vconsole.conf` and `os-release`. Commands that need a running system (`timedatectl`,
-`localectl`) are skipped; the files they would write are written directly.
-
-### 🐧 Chapter 10: the kernel
-
-There is no `make menuconfig` in CI, so the configuration is built non-interactively:
-
-1. `make defconfig`, then `make kvm_guest.config` (virtio drivers for QEMU).
-2. The options from the book's §10.3 are set with `scripts/config`: `WERROR` off, `PSI`, cgroups,
-   `DEVTMPFS`, `SimpleDRM` + framebuffer console, x2APIC, PCI MSI, IRQ remapping, NVMe, and so on.
-3. A few extras for systemd and QEMU are added (virtio, ext4, serial console), all **built in**, so no
-   initramfs is needed.
-4. `make olddefconfig` resolves dependencies.
-5. The result is **checked before the long compile**: if a required option did not stick, the build
-   stops right there with the option names.
-
-### 💿 The disk image
-
-```text
-raw disk image, 8 GiB sparse, MBR (msdos) label, disk id 0x4c465331
-
-┌────────────────┬──────────────────────────────────────────────────┐
-│ MBR + 1 MiB    │ partition 1: ext4, label "lfsroot", bootable      │
-│ gap (GRUB core)│ the whole root filesystem, including /boot       │
-└────────────────┴──────────────────────────────────────────────────┘
-     sector 0              starts at sector 2048
-```
-
-- The kernel finds `/` with `root=PARTUUID=4c465331-01`, which needs **no initramfs**.
-- GRUB is installed with the **host's** `grub-install --target=i386-pc` (BIOS), and `grub.cfg` is
-  written by hand, following the book's §10.4.5.
-- `/tools` and `/sources` are left out of the image.
-
----
-
-## 🗂 Repository layout
-
-```text
-.
-├── .github/workflows/
-│   ├── stage1.yml … stage7.yml        # one workflow per stage
-│   └── boot.yml                       # chapters 9 + 10 and the disk image
-├── scripts/
-│   ├── 00-host-setup.sh               # installs host tools, creates $LFS layout
-│   ├── 01-sources.sh                  # downloads + verifies the LFS sources
-│   ├── 02-toolchain.sh                # chapter 5
-│   ├── 03-temptools.sh                # chapter 6
-│   ├── 04 … 18-*.sh                   # chroot setup / build / unmount for stages 3 to 7
-│   ├── 30-chroot-setup-boot.sh        # boot stage: enter the chroot
-│   ├── 31-chroot-config-kernel.sh     # boot stage: chapter 9 config + kernel
-│   ├── 32-unmount-boot.sh             # boot stage: unmount, collect logs
-│   ├── 33-make-image.sh               # boot stage: disk image + GRUB
-│   └── fix-perms.sh                   # repairs ownership + setuid bits in a tarball
-├── HOW_TO_WORK.md                     # the original 13.0 / ARM64 build guide
-├── MAKING_IT_WORK_STAGE7.md           # chroot + proot test notes from the 13.0 / ARM64 build
-└── README.md                          # you are here
-```
-
-> [!NOTE]
-> `HOW_TO_WORK.md` and `MAKING_IT_WORK_STAGE7.md` describe the earlier 13.0 / ARM64 project. They are
-> kept for reference; this README is the guide for the 13.1 branch.
-
----
-
-## 🚀 Try it yourself
-
-### Option A: boot the finished image in QEMU
-
-> [!NOTE]
-> This works once the `boot` workflow has run and published `v131-boot`. See the
-> [status](#-honest-limitations).
-
-1. Open the **Releases** page and download `lfs-13.1-x86_64.img.zst` from `v131-boot`.
-2. Decompress and boot it:
+**The problem.** The restore step of the stage workflows runs:
 
 ```bash
-zstd -d lfs-13.1-x86_64.img.zst
+sudo chown -R $(id -u):$(id -g) $LFS
+```
 
+On Linux, `chown` clears the `setuid`/`setgid` bits of executables, and this recursive version also gives
+the **whole tree to the runner user** instead of `root`. The damage accumulates stage after stage, so
+`su`, `passwd` and friends lose their setuid bit, and many files end up owned by a user that does not exist
+in the finished system.
+
+**The fix for the workflows.** In every `stageN.yml` restore step (stages 2 to 7), change:
+
+```yaml
+sudo chown -R $(id -u):$(id -g) $LFS
+```
+
+to:
+
+```yaml
+sudo chown $(id -u):$(id -g) $LFS $LFS/sources
+```
+
+Only `$LFS` and `$LFS/sources` need to be writable by the runner. The chroot scripts run as root and take
+care of the rest without destroying permissions.
+
+**What already protects you.** The `boot` workflow's image script repairs ownership itself: anything with a
+uid or gid of 1000 or above goes back to `root`, and the setuid bit is restored on `su`, `passwd`, `newgrp`,
+`gpasswd`, `chfn`, `chsh`, `expiry`, `chage`, `mount` and `umount`. **If you boot the disk image, you do not
+need to do anything here.**
+
+### Repairing a raw `stage7.tar.zst`
+
+You only need this if you want to use the **stage 7 tarball directly** (chroot, nspawn, proot) instead of
+the disk image:
+
+```bash
+mkdir lfsroot
+sudo tar --numeric-owner --zstd -xpf stage7.tar.zst -C lfsroot
+sudo bash scripts/fix-perms.sh lfsroot
+```
+
+To repack the repaired tree:
+
+```bash
+sudo tar --numeric-owner -C lfsroot -I 'zstd -T0 -12' -cpf stage7-fixed.tar.zst .
+```
+
+> [!NOTE]
+> `fix-perms.sh` hardcodes the list of setuid programs from Shadow and util-linux. If you add a package that
+> needs setuid later (for example `sudo`), add it to the script.
+
+---
+
+## Part 3: Making it work on your system
+
+Pick **one** of the three ways below. Method A gives you a real, booted system. Methods B and C give you a
+shell inside the filesystem.
+
+| | Method | You get | Needs root on the host | Needs a kernel from this project |
+|---|---|---|:-:|:-:|
+| **A** | Boot the disk image in QEMU | a real boot: GRUB, kernel, systemd | no (KVM access helps) | yes (it is in the image) |
+| **B** | `systemd-nspawn` into `stage7` | a container sharing your host's kernel | yes | no |
+| **C** | `proot` into `stage7` | a rootless shell | no | no |
+
+### Method A: boot the disk image in QEMU
+
+**1. Install QEMU and zstd**
+
+```bash
+# Arch Linux
+sudo pacman -S qemu-system-x86 zstd
+
+# Debian / Ubuntu
+sudo apt install qemu-system-x86 zstd
+
+# Fedora
+sudo dnf install qemu-system-x86 zstd
+```
+
+**2. Download the image** from the `v131-boot` release:
+
+```bash
+gh release download v131-boot -R <your-github-user>/Groot -p 'lfs-13.1-x86_64.img.zst'
+# or download it from the Releases page in a browser
+zstd -d lfs-13.1-x86_64.img.zst
+```
+
+**3. Keep a pristine copy.** Work on a throwaway overlay so you can always start over (untested):
+
+```bash
+qemu-img create -f qcow2 -b lfs-13.1-x86_64.img -F raw lfs-work.qcow2
+```
+
+**4. Boot it**
+
+```bash
 qemu-system-x86_64 -enable-kvm -m 2G -smp 2 \
-  -drive file=lfs-13.1-x86_64.img,format=raw,if=virtio \
+  -drive file=lfs-work.qcow2,format=qcow2,if=virtio \
   -nic user,model=virtio-net-pci
 ```
 
-Add `-nographic` to use your terminal instead of a window.
+Boot the raw image directly instead by using `file=lfs-13.1-x86_64.img,format=raw,if=virtio`.
+Add `-nographic` to run in your terminal (the kernel is configured with a serial console).
 
-3. Log in as `root` with password **`lfs`**, then change it immediately:
-
-```bash
-passwd
-```
-
-### Option B: build it yourself in the cloud
-
-1. **Fork** this repository and keep it **public** (public repositories get free runner minutes).
-2. Go to **Settings → Actions → General → Workflow permissions** and choose *Read and write permissions*.
-3. Make sure `.github/workflows/boot.yml` also exists on your **default branch** (see the note below).
-4. Open the **Actions** tab and run the workflows **in order**: `stage1` through `stage7`, then `boot`.
-   For every run, set **Use workflow from** to `LFS-13.1`.
-5. Wait for each stage to finish and publish its release before starting the next.
-
-> [!IMPORTANT]
-> Stage *N* downloads the release published by stage *N−1*. Running them out of order, or before the
-> previous release exists, fails at the restore step.
+| Flag | Why |
+|---|---|
+| `-enable-kvm` | hardware acceleration. If `/dev/kvm` is missing or not permitted, remove it (much slower) |
+| `-m 2G -smp 2` | 2 GiB of RAM and 2 CPUs; raise them for compiling |
+| `if=virtio` | the kernel has the virtio disk driver built in |
+| `-nic user,model=virtio-net-pci` | NAT networking; the guest sees the host at `10.0.2.2` |
 
 > [!TIP]
-> GitHub only lists a `workflow_dispatch` workflow in the Actions sidebar if its file exists on the
-> **default branch**. If `boot` does not show up, add the same `boot.yml` to `main`, then run it from the
-> `LFS-13.1` branch using the *Use workflow from* dropdown.
+> If `-enable-kvm` fails with a permission error, add yourself to the `kvm` group, then log out and in:
+> `sudo usermod -aG kvm $USER`.
 
----
+**5. Log in** as `root` with password **`lfs`**, then run `passwd` straight away.
 
-## 🔬 Verify it: don't trust, check
-
-Run these **inside the booted system** (or inside a chroot of the stage 7 tarball):
+**Other hypervisors (untested).** Convert the image and import it:
 
 ```bash
-uname -r; ldd --version | head -1; gcc --version | head -1; cat /etc/os-release
+qemu-img convert -f raw -O vdi lfs-13.1-x86_64.img lfs.vdi      # VirtualBox
+qemu-img convert -f raw -O vmdk lfs-13.1-x86_64.img lfs.vmdk    # VMware
 ```
 
-What you should see (expected values, taken from the versions this branch builds):
+Choose **BIOS / legacy** firmware, not UEFI: the image has no EFI bootloader.
+
+> [!WARNING]
+> **Do not write this image to a real disk expecting it to boot.** The kernel is built for QEMU guests (virtio
+> drivers), has no drivers picked for real GPUs or Wi-Fi, and the image is BIOS-only. Use a VM.
+
+### Method B: `systemd-nspawn` (untested on this branch)
+
+Runs the filesystem as a container on your host's kernel, so it needs no kernel of its own. Repair the
+tarball first ([Part 2](#repairing-a-raw-stage7tarzst)):
+
+```bash
+sudo systemd-nspawn -D lfsroot /bin/bash --login      # a shell
+sudo systemd-nspawn -bD lfsroot                       # boot systemd inside the container
+```
+
+### Method C: `proot` (untested on this branch)
+
+A rootless shell. There is no real init system and setuid programs do not work, but it needs no root:
+
+```bash
+mkdir lfsroot
+proot --link2symlink -0 tar --numeric-owner --zstd -xpf stage7.tar.zst -C lfsroot
+proot -0 -r lfsroot -w /root \
+  /usr/bin/env -i HOME=/root TERM=$TERM PATH=/usr/bin:/usr/sbin /bin/bash --login
+```
+
+---
+
+## Part 4: First boot checklist
+
+Once you can log in, run through this:
+
+```bash
+passwd                     # 1. replace the public test password
+uname -r                   # 2. expect 7.1.8
+ps -p 1 -o comm=           # 3. expect: systemd
+ip a                       # 4. an en* interface should have an IPv4 address (DHCP)
+ping -c1 10.0.2.2          # 5. reaches the host, if you used -nic user
+```
+
+Then the basics:
+
+```bash
+# a normal user (LFS ships no sudo)
+useradd -m -s /bin/bash me && passwd me
+
+# hostname and timezone
+echo mybox > /etc/hostname
+ln -sfv /usr/share/zoneinfo/<Region>/<City> /etc/localtime
+```
+
+> [!NOTE]
+> With no network, boot may pause on `systemd-networkd-wait-online`. Silence it with
+> `systemctl disable systemd-networkd-wait-online`.
+
+---
+
+## Part 5: Proceeding with BLFS
+
+**BLFS** is the companion book that adds everything LFS leaves out. A few honest facts first:
+
+| Fact | Consequence |
+|---|---|
+| LFS ships **no `wget`, `curl`, `git`, `ssh` or `sudo`** | you have to get your first sources in another way |
+| There are **no CA certificates** yet | HTTPS downloads fail until you install some |
+| There is **no package manager** | consider the book's package-management section *before* you install lots of software |
+| **OpenSSL is a new major version (4.0.1)** | some BLFS packages may not support it yet: read each page and check for notes or patches |
+
+> [!IMPORTANT]
+> Use the **BLFS book that matches LFS 13.1 (systemd edition)** from <https://www.linuxfromscratch.org/blfs/>.
+> Do not mix book versions: package versions and instructions are tied to the LFS release.
+
+### 5.1 Protect your base system
+
+Never install BLFS straight into the only copy of your image:
+
+```bash
+# Option 1: keep the overlay (qcow2) from Part 3, and delete it to start over
+rm lfs-work.qcow2
+
+# Option 2: take named snapshots of a qcow2 file
+qemu-img snapshot -c before-blfs lfs-work.qcow2
+qemu-img snapshot -a before-blfs lfs-work.qcow2   # roll back (VM must be off)
+```
+
+### 5.2 Give it more disk space (untested)
+
+The image is 8 GiB and BLFS fills that quickly. With the VM **shut down**, grow the file:
+
+```bash
+qemu-img resize lfs-work.qcow2 +8G
+```
+
+Boot, then grow the partition and the filesystem from inside the guest:
+
+```bash
+echo ", +" | sfdisk -N 1 /dev/vda     # grow partition 1 to the end of the disk
+partx -u /dev/vda                     # or just reboot, so the kernel re-reads the table
+resize2fs /dev/vda1                   # works while mounted
+df -h /
+```
+
+### 5.3 Getting source tarballs into the VM
+
+Pick one. Read the BLFS page for each package to see which files and checksums you need.
+
+**Method 1: a second disk with your tarballs (offline, simplest)**
+
+```bash
+# on the host
+truncate -s 4G blfs-src.img && mkfs.ext4 -L blfssrc blfs-src.img
+sudo mount -o loop blfs-src.img /mnt && sudo cp *.tar.* /mnt/ && sudo umount /mnt
+
+# add to the qemu command:  -drive file=blfs-src.img,format=raw,if=virtio
+# in the guest:
+mkdir -p /sources && mount /dev/vdb /sources
+```
+
+**Method 2: serve a folder from the host over HTTP**
+
+```bash
+# on the host, in the folder with your tarballs
+python3 -m http.server 8000
+```
+
+```bash
+# in the guest (the host is 10.0.2.2); Python is already installed
+python3 -c 'import urllib.request,sys; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])' \
+  http://10.0.2.2:8000/package-1.2.3.tar.xz package-1.2.3.tar.xz
+```
+
+> [!NOTE]
+> Plain **HTTP from the host works immediately**. Downloading from the internet over **HTTPS** only works
+> after the CA certificates from section 5.5 are installed.
+
+### 5.4 Build packages the LFS way
+
+Every BLFS package follows the same pattern you have already seen in the LFS scripts:
+
+```bash
+cd /sources
+tar -xf package-1.2.3.tar.xz && cd package-1.2.3
+# ...the commands from the BLFS page: configure, make, make install...
+cd .. && rm -rf package-1.2.3
+```
+
+Use the **`/usr` prefix** like LFS does, check the page's **dependencies** (required, recommended, optional)
+before you start, and run the test suite when the page offers one.
+
+### 5.5 A sensible first set of packages
+
+A typical order. Always check each package's dependencies on its BLFS page, because they change:
+
+| Step | Goal | Typical packages (see the BLFS book) |
+|:-:|---|---|
+| 1 | **HTTPS works** (CA certificates) | libtasn1, p11-kit, make-ca |
+| 2 | **Download from inside the VM** | wget or curl |
+| 3 | **Source control** (optional) | git |
+| 4 | **Remote access / admin** | OpenSSH, sudo |
+| 5 | **Whatever you actually want** | editors, a text browser, networking tools, Xorg, a desktop... |
+
+Do **step 1 first**: with CA certificates in place, the guest can download straight from the internet and
+you can drop the second-disk workflow.
+
+### 5.6 Kernel options for BLFS
+
+Some BLFS packages need kernel features this image does not enable. Each package page lists them, and the
+book has an **Index of Kernel Settings**. To change the kernel from inside the VM:
+
+```bash
+# the image keeps the config, but not the source tree, so unpack the tarball again
+tar -xf linux-7.1.8.tar.xz && cd linux-7.1.8
+make mrproper
+cp /boot/config-7.1.8 .config
+make menuconfig
+make
+make modules_install
+cp -iv arch/x86/boot/bzImage /boot/vmlinuz-7.1.8-lfs-13.1-systemd-2
+cp -iv System.map /boot/System.map-7.1.8-2
+cp -iv .config /boot/config-7.1.8-2
+```
+
+Then add a **second** entry to `/boot/grub/grub.cfg` that points at the new kernel, and keep the old entry
+as a fallback. `grub-install` does not need to be run again. The file looks like this:
 
 ```text
-7.1.8
-ldd (GNU libc) 2.44
-gcc (GCC) 16.2.0
-NAME="Linux From Scratch"
-VERSION="13.1-systemd"
+menuentry "LFS 13.1 (systemd)" {
+  set root=(hd0,msdos1)
+  linux /boot/vmlinuz-7.1.8-lfs-13.1-systemd root=PARTUUID=4c465331-01 ro console=tty0 console=ttyS0,115200
+}
 ```
 
-| Claim | How to check it yourself |
-|---|---|
-| Kernel is 7.1.8 | `uname -r` |
-| glibc 2.44, GCC 16.2.0 | `ldd --version`, `gcc --version` |
-| The compiler really works | `echo 'int main(){return 0;}' > t.c && gcc t.c && ./a.out && echo ok` |
-| systemd is the init | `ps -p 1 -o comm=` prints `systemd` |
-| Networking works | `ip a`, then `ping -c1 8.8.8.8` (QEMU user networking, DHCP) |
-| Built in stages | the **Releases** page lists every `v131-stageN` tarball with dates and sizes |
-| Sources are scripted | `scripts/01-sources.sh` fetches the book's `wget-list` and checks `md5sums` |
+> [!TIP]
+> Copy the existing `menuentry`, change the title and the kernel file name, and leave `root=` as it is.
+
+### 5.7 Doing BLFS in the cloud (optional)
+
+You can extend the pipeline with a BLFS stage exactly like the LFS stages: restore a tarball, build packages in
+the chroot, pack, publish. Add a function per package to a new chroot script and list it in the loop:
+
+```bash
+pkg_example() {
+  cd "$S"; tar -xf example-*.tar.*; cd example-*/
+  ./configure --prefix=/usr     # use the exact commands from the BLFS page
+  make
+  make install
+  cd "$S"; rm -rf example-*/
+}
+
+export -f pkg_example
+for p in example; do run_pkg "$p" || FAILED_PKGS="$FAILED_PKGS $p"; done
+```
+
+Give the new workflow its own release tag (for example `v131-blfs1`) and have it **download `v131-boot`'s
+rootfs or `v131-stage7`**, so it never touches the earlier releases.
 
 ---
 
-## 🔄 What's different from 13.0
+## Part 6: Troubleshooting
 
-13.1 is a large toolchain update. Everything below was handled in the scripts.
-
-### Version changes
-
-| Package | 13.0 | 13.1 |
+| Symptom | Likely cause | What to do |
 |---|---|---|
-| GCC | 15.2.0 | **16.2.0** |
-| binutils | 2.46.0 | **2.47** |
-| glibc | 2.43 | **2.44** |
-| Linux (headers / kernel) | 6.18.10 | **7.1.8** |
-| systemd | 259.1 | **261.2** |
-| OpenSSL | 3.6.1 | **4.0.1** |
-| Perl | 5.42 | **5.44.0** |
-| coreutils | 9.10 | **9.11** |
-| kbd | 2.9.0 | **2.10.0** |
-| pkgconf | 2.5.1 | **3.0.5** |
-| util-linux | 2.41.3 | **2.42.2** |
-| xz | 5.8.2 | **5.8.3** |
-| expat | 2.7.4 | **2.8.3** |
-| attr / acl | 2.5.2 / 2.3.2 | **2.6.0 / 2.4.0** |
-| mpc | 1.3.1 | **1.4.1** |
-| procps-ng | 4.0.6 | **4.0.7** |
-
-### Patches
-
-| Patch | Status | Why it matters |
-|---|---|---|
-| `glibc-2.44-upstream_fixes-1.patch` | 🆕 new | Applied to glibc in chapters 5 and 8. |
-| `Python-3.14.7-openssl_4-1.patch` | 🆕 new | Python must build against OpenSSL 4. |
-| `tar-1.35-acl_fix-1.patch` | 🆕 new | tar 1.35 does not compile against acl 2.4.0 without it. |
-| `coreutils-9.11-i18n-1.patch` | ✏️ renamed | Version bump of the existing patch. |
-| `kbd-2.10.0-backspace-1.patch` | ✏️ renamed | Version bump of the existing patch. |
-
-### Removed
-
-`XML::Parser` and `intltool` are no longer part of the book (moved to BLFS), so they are no longer built.
+| `boot` is missing from the Actions sidebar | the file is only on the `LFS-13.1` branch | add the same `boot.yml` to the default branch, run it with *Use workflow from* = `LFS-13.1` |
+| A stage fails at the restore step | the previous release does not exist yet, or the tag is wrong | run stages in order and check the `v131-` tag names |
+| The release step fails on the image | assets are capped at **2 GiB** | download the `boot-image` workflow artifact instead |
+| QEMU: `Could not access KVM kernel module` | no KVM access | add yourself to `kvm`, or drop `-enable-kvm` |
+| Black screen, nothing happens | window console not showing | add `-nographic`, the kernel prints to the serial console |
+| Kernel panic: cannot mount root | the disk is not on the bus the kernel expects | use `if=virtio` exactly as above |
+| `login incorrect` | wrong password | it is `lfs` for `root` on a fresh image |
+| No network | DHCP not answered | `networkctl`, `systemctl status systemd-networkd`; use `-nic user,model=virtio-net-pci` |
+| Long wait during boot | `systemd-networkd-wait-online` with no network | `systemctl disable systemd-networkd-wait-online` |
+| `su` or `passwd` fail for normal users | setuid lost to the recursive `chown` | use the disk image, or run `scripts/fix-perms.sh` on the tarball |
+| HTTPS downloads fail inside the VM | no CA certificates yet | install them first (section 5.5) or use the host HTTP server |
+| A BLFS package fails to build against OpenSSL | OpenSSL 4.0 is a new major version | read the package page for notes or patches, check the BLFS errata |
 
 ---
 
-## 🧠 Lessons learned: the bugs that bit us
-
-Real problems hit while building this branch, and how each was solved. Open any of them.
-
-<details>
-<summary><b>🐛 Python had no pip: the OpenSSL 4 patch was missing</b></summary>
-
-<br>
-
-**Symptom:** the Python step failed, then flit-core, packaging, wheel, setuptools and meson all died
-with `No module named pip`, and kmod died with `meson: command not found`.
-
-**Cause:** 13.1 builds OpenSSL 4, and Python 3.14.7 needs `Python-3.14.7-openssl_4-1.patch` to build
-against it. The 13.0 script had no patch step. The one failing package cascaded into six.
-
-**Fix:** apply the patch before `./configure`, and check `python3 -m pip --version` right after the
-install, so a pip failure surfaces in the Python log instead of five packages later.
-
-</details>
-
-<details>
-<summary><b>🐛 tar failed against acl 2.4.0</b></summary>
-
-<br>
-
-**Symptom:** `conflicting types for 'acl_get_file_at'` in `xattrs.c`.
-
-**Cause:** acl 2.4.0 now declares functions that tar 1.35 also defines itself.
-
-**Fix:** `tar-1.35-acl_fix-1.patch`, applied before `./configure`.
-
-</details>
-
-<details>
-<summary><b>🐛 Recursive <code>chown</code> strips setuid bits and gives files to the runner</b></summary>
-
-<br>
-
-**Symptom:** `su` and `passwd` lost their setuid bit, and large parts of the tree were owned by the
-runner user instead of `root`.
-
-**Cause:** each stage's restore step ran `chown -R` on the whole tree. On Linux, `chown` clears the
-setuid and setgid bits of executables, and the damage accumulates across stages.
-
-**Fix:** the disk image script repairs it: files with a uid or gid of 1000 or above go back to
-`root`, and the setuid bit is restored on `su`, `passwd`, `newgrp`, `gpasswd`, `chfn`, `chsh`,
-`expiry`, `chage`, `mount` and `umount`. The proper fix for the stage workflows is to `chown` only the
-`sources` folder (see [Roadmap](#-roadmap)).
-
-</details>
-
-<details>
-<summary><b>🐛 Release tags collided with the previous version</b></summary>
-
-<br>
-
-**Cause:** the stage workflows published and downloaded plain `stageN` tags. Running them on a new
-branch would have overwritten the working 13.0 releases, because releases belong to the repository,
-not to a branch.
-
-**Fix:** every publish and download step now uses `v131-stageN` tags.
-
-</details>
-
-<details>
-<summary><b>🐛 The workflow was missing from the Actions sidebar</b></summary>
-
-<br>
-
-**Cause:** a `workflow_dispatch` workflow only appears in the sidebar if the file is on the default
-branch. `boot.yml` existed only on `LFS-13.1`.
-
-**Fix:** add the same file to `main`, then pick `LFS-13.1` in *Use workflow from* when running.
-
-</details>
-
-<details>
-<summary><b>🐛 Hardcoded library names go stale between releases</b></summary>
-
-<br>
-
-**Cause:** the stripping step named `libbfd-2.46.0.20260210.so`, `libsframe.so.3.0.0` and
-`libstdc++.so.6.0.34`. A new binutils or GCC changes these names, and the step silently skipped any file
-that was not there.
-
-**Fix:** the names are now found by pattern (`libbfd-*.so`, `libstdc++.so.6.0.[0-9]*`, ...).
-
-</details>
-
-<details>
-<summary><b>🐛 A line-number <code>sed</code> in binutils pass 2</b></summary>
-
-<br>
-
-**Cause:** the book edits a fixed line of `ltmain.sh` (`sed '6031s/$add_dir//'`). The line number can
-move between releases, and a wrong number would edit nothing and say nothing.
-
-**Fix:** the script checks that line 6031 really contains `$add_dir`, and stops with a clear message
-and the matching lines if not.
-
-</details>
-
-<details>
-<summary><b>🐛 The kernel build can fail on warnings (<code>WERROR</code>)</b></summary>
-
-<br>
-
-**Cause:** a default kernel configuration can compile with warnings as errors, which breaks on a new
-compiler. The book's §10.3 tells you to turn it off.
-
-**Fix:** `WERROR` is disabled, and the configuration is verified before the long compile.
-
-</details>
-
-<details>
-<summary><b>🐛 Module signing would pull in OpenSSL 4 build tools</b></summary>
-
-<br>
-
-**Cause:** the kernel's signing and key-ring helper tools are compiled against the system OpenSSL,
-which is now version 4.
-
-**Fix:** module signing and the key rings are switched off in the kernel configuration. This is a
-precaution, not a confirmed failure.
-
-</details>
-
----
-
-## 🧭 Honest limitations
-
-> [!CAUTION]
-> Please read this before sharing the project or making claims about it.
-
-- ⏳ **The boot stage has not been verified by a run.** The `boot` workflow and its scripts are written
-  and syntax-checked, but until it has run and the image has booted in QEMU, treat "it boots" as
-  **unproven**.
-- 🧪 **The kernel is tuned for QEMU guests**, not for real hardware. It has no drivers chosen for a
-  specific laptop, GPU or Wi-Fi card.
-- 🖥️ **BIOS only.** LFS builds GRUB without EFI support, so there is no UEFI boot. Adding it means
-  rebuilding GRUB for EFI.
-- 🔑 **The image has a known root password** (`lfs`). It is a test image: change it on first login.
-- 📏 **GitHub release assets are capped at 2 GiB.** If the compressed image is larger, the release step
-  fails, and the image is only available as a workflow artifact for a few days.
-- 🧱 **GRUB is installed by the CI host's `grub-install`**, not by the LFS-built GRUB.
-- ⚠️ **The stage 1 to 7 workflows still run a recursive `chown` on restore.** The image script
-  repairs the damage, but the tarballs themselves carry the wrong ownership.
-- ⚠️ **Not a first.** Automating LFS is old. What is specific here is the combination: staged release
-  tarballs, a build driven entirely through GitHub Actions, and a bootable image at the end.
-
----
-
-## 🗺 Roadmap
-
-- [x] Stages 1 to 7: cross toolchain through the full LFS 13.1 chapter 8 system
-- [x] Port the scripts to 13.1 (new patches, new versions, namespaced release tags)
-- [x] Write the boot stage: chapter 9 configuration, kernel, GRUB, disk image
-- [ ] **Run the `boot` workflow** and fix whatever it finds
-- [ ] **Boot the image in QEMU** and run the checks above
-- [ ] Publish SHA-256 checksums in every release
-- [ ] Fix the stage 1 to 7 workflows so they stop running a recursive `chown`
-- [ ] *(Optional)* UEFI boot (rebuild GRUB for EFI, add the book's UEFI kernel options)
-- [ ] *(Optional)* a kernel configuration for real hardware
-- [ ] *(Optional)* a small BLFS set for real use
-- [ ] Merge the finished work back to `main`
-
----
-
-## ❓ FAQ
-
-<details>
-<summary><b>Is this the first LFS built on GitHub Actions?</b></summary>
-
-<br>
-
-Unknown, and I do not claim it. Automating LFS builds has been done for years. The claim is only what
-can be shown: this pipeline exists, builds LFS 13.1 in chained stages, and has a workflow that
-produces a bootable image.
-
-</details>
-
-<details>
-<summary><b>Why x86_64 on this branch, when the first project was ARM64?</b></summary>
-
-<br>
-
-The `main` branch targets ARM64 (phones, single-board computers). This branch exists to get a complete,
-bootable LFS 13.1 first, and x86_64 can be tested directly in QEMU with KVM on a normal PC.
-
-</details>
-
-<details>
-<summary><b>Why is the root password set to <code>lfs</code>?</b></summary>
-
-<br>
-
-LFS has no first-boot setup, and without a password you cannot log in to a test image. It is public
-and weak on purpose, so change it with `passwd` right after the first login.
-
-</details>
-
-<details>
-<summary><b>Why does the image use the host's GRUB instead of the one LFS built?</b></summary>
-
-<br>
-
-Installing GRUB onto a loop device from inside a chroot in CI is fragile. The host's `grub-install`
-writes the boot sector and modules reliably, and `grub.cfg` is written by hand, so the boot logic is the
-same as the book's.
-
-</details>
-
-<details>
-<summary><b>Does it cost money?</b></summary>
-
-<br>
-
-For a **public** repository, GitHub's included minutes cover the runs. If you make the repository
-private, Free-plan minute limits apply and a GCC build uses a large share of them. Check your own
-billing page.
-
-</details>
-
-<details>
-<summary><b>Why is it called "from scratch" if it uses GitHub's runner as a host?</b></summary>
-
-<br>
-
-Same as in the book: you always start from *some* host system. LFS builds a new, independent system
-from source using that host's tools, and the new system no longer depends on it.
-
-</details>
-
----
-
-## 📜 Credits and licensing
-
-- 📘 **[Linux From Scratch](https://www.linuxfromscratch.org/)** by Gerard Beekmans and the LFS
-  community, whose book this project follows step by step.
-- 🧰 Tools: GitHub Actions, GRUB, QEMU, zstd.
-- ⚖️ The scripts in this repository are the project's own (add your `LICENSE` file). The book's text
-  and code have their own licenses, so please read the LFS license page before redistributing book
-  content.
-- 🚫 This project is **not affiliated with or endorsed by** the LFS project.
-
-<div align="center">
-
-<br>
-
-**Built by hand, compiled by robots, booted in a VM. 🛠️**
-
-*If this helped you, a ⭐ on the repo is the best thank-you.*
-
-</div>
+## Where to go next
+
+- **LFS book:** <https://www.linuxfromscratch.org/lfs/>
+- **BLFS book:** <https://www.linuxfromscratch.org/blfs/>
+- The `README.md` in this repository for the overview, the stage table and the roadmap.
