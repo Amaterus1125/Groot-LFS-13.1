@@ -8,7 +8,7 @@ export S="/sources"
 # Must match DISK_ID in scripts/33-make-image.sh: the kernel finds / via PARTUUID=<id>-01
 DISK_ID=4c465331
 
-# ---------------------------------------------------------------- chapter 9
+
 pkg_config() {
   # 9.2.3 hostname, 9.2.4 hosts (localhost is handled by nss-myhostname)
   echo "lfs" > /etc/hostname
