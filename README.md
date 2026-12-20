@@ -1,14 +1,8 @@
 <div align="center">
 
-```text
-                       _     _____ ____     _ _____  _
-                      | |   |  ___/ ___|   / |___ / / |
-                      | |   | |_  \___ \   | | |_ \ | |
-                      | |___|  _|  ___) |  | |___) || |
-                      |_____|_|   |____/   |_|____(_)_|
-```
 
-# 🐧 Linux From Scratch 13.1, built in the cloud, for x86_64
+
+# Linux From Scratch 13.1, built in the cloud, for x86_64
 
 **A complete, reproducible LFS 13.1 (systemd) system for `x86_64`,**
 **compiled from source by chained GitHub Actions stages, then packed into a bootable QEMU disk image.**
