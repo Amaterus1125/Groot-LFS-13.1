@@ -4,7 +4,6 @@ export LOGS="/tmp/logs"
 mkdir -p "$LOGS"
 export S="/sources"
 
-# --- Build Functions ---
 
 pkg_manpages() {
   cd "$S"; tar -xf man-pages-*.tar.*; cd man-pages-*/
