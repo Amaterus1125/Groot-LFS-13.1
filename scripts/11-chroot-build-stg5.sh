@@ -259,7 +259,7 @@ pkg_libelf() {
 
 pkg_libffi() {
   cd "$S"; tar -xf libffi-*.tar.*; cd libffi-*/
-  ./configure --prefix=/usr --disable-static --with-gcc-arch=native
+  ./configure --prefix=/usr --disable-static --with-gcc-arch=x86-64
   make
   make install
   cd "$S"; rm -rf libffi-*/
